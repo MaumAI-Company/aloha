@@ -9,13 +9,12 @@ from functools import partial
 
 from aloha.constants import (
     DT,
-    FOLLOWER_GRIPPER_JOINT_CLOSE,
     FOLLOWER_GRIPPER_JOINT_OPEN,
     FPS,
+    FREQ_THRESHOLD,
     IS_MOBILE,
-    LEADER_GRIPPER_CLOSE_THRESH,
-    LEADER_GRIPPER_JOINT_MID,
-    START_ARM_POSE,
+    JPEG_QUALITY,
+    RECORD_MOVING_TIME,
     TASK_CONFIGS,
 )
 from aloha.real_env import (
@@ -24,13 +23,10 @@ from aloha.real_env import (
 )
 from aloha.robot_utils import (
     disable_gravity_compensation,
-    enable_gravity_compensation,
-    get_arm_gripper_positions,
     ImageRecorder,
-    move_arms,
     move_grippers,
+    opening_ceremony,
     Recorder,
-    torque_off,
     torque_on,
 )
 import cv2
@@ -46,71 +42,7 @@ import rclpy
 from tqdm import tqdm
 
 
-def opening_ceremony(
-    leader_bot_left: InterbotixManipulatorXS,
-    leader_bot_right: InterbotixManipulatorXS,
-    follower_bot_left: InterbotixManipulatorXS,
-    follower_bot_right: InterbotixManipulatorXS,
-    gravity_compensation: bool = False,
-):
-    """Move all 4 robots to a pose where it is easy to start demonstration."""
-    # reboot gripper motors, and set operating modes for all motors
-    follower_bot_left.core.robot_reboot_motors('single', 'gripper', True)
-    follower_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
-    follower_bot_left.core.robot_set_operating_modes('single', 'gripper', 'current_based_position')
-    leader_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
-    leader_bot_left.core.robot_set_operating_modes('single', 'gripper', 'position')
-    follower_bot_left.core.robot_set_motor_registers('single', 'gripper', 'current_limit', 300)
-
-    follower_bot_right.core.robot_reboot_motors('single', 'gripper', True)
-    follower_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
-    follower_bot_right.core.robot_set_operating_modes(
-        'single', 'gripper', 'current_based_position'
-    )
-    leader_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
-    leader_bot_right.core.robot_set_operating_modes('single', 'gripper', 'position')
-    follower_bot_left.core.robot_set_motor_registers('single', 'gripper', 'current_limit', 300)
-
-    torque_on(follower_bot_left)
-    torque_on(leader_bot_left)
-    torque_on(follower_bot_right)
-    torque_on(leader_bot_right)
-
-    # move arms to starting position
-    start_arm_qpos = START_ARM_POSE[:6]
-    move_arms(
-        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
-        [start_arm_qpos] * 4,
-        moving_time=1.5,
-    )
-    # move grippers to starting position
-    move_grippers(
-        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
-        [LEADER_GRIPPER_JOINT_MID, FOLLOWER_GRIPPER_JOINT_CLOSE] * 2,
-        moving_time=0.5,
-    )
-
-    # press gripper to start data collection
-    # disable torque for only gripper joint of leader robot to allow user movement
-    leader_bot_left.core.robot_torque_enable('single', 'gripper', False)
-    leader_bot_right.core.robot_torque_enable('single', 'gripper', False)
-    print('Close the gripper to start')
-    pressed = False
-    while rclpy.ok() and not pressed:
-        gripper_pos_left = get_arm_gripper_positions(leader_bot_left)
-        gripper_pos_right = get_arm_gripper_positions(leader_bot_right)
-        pressed = (
-            (gripper_pos_left < LEADER_GRIPPER_CLOSE_THRESH) and
-            (gripper_pos_right < LEADER_GRIPPER_CLOSE_THRESH)
-        )
-        time.sleep(DT/10)
-    if gravity_compensation:
-        enable_gravity_compensation(leader_bot_left)
-        enable_gravity_compensation(leader_bot_right)
-    else:
-        torque_off(leader_bot_left)
-        torque_off(leader_bot_right)
-    print('Started!')
+# opening_ceremony is now imported from aloha.robot_utils (shared implementation)
 
 
 def capture_one_episode(
@@ -173,6 +105,7 @@ def capture_one_episode(
         leader_bot_right,
         env.follower_bot_left,
         env.follower_bot_right,
+        moving_time=RECORD_MOVING_TIME,
         gravity_compensation=gravity_compensation,
     )
 
@@ -213,8 +146,8 @@ def capture_one_episode(
     )
 
     freq_mean = print_dt_diagnosis(actual_dt_history)
-    if freq_mean < 30:
-        print(f'\n\nfreq_mean is {freq_mean}, lower than 30, re-collecting... \n\n\n\n')
+    if freq_mean < FREQ_THRESHOLD:
+        print(f'\n\nfreq_mean is {freq_mean}, lower than {FREQ_THRESHOLD}, re-collecting... \n\n\n\n')
         return False
 
     """
@@ -244,9 +177,7 @@ def capture_one_episode(
         data_dict[f'/observations/images/{cam_name}'] = []
 
     # len(action): max_timesteps, len(time_steps): max_timesteps + 1
-    while actions:
-        action = actions.pop(0)
-        ts = timesteps.pop(0)
+    for action, ts in zip(actions, timesteps):
         data_dict['/observations/qpos'].append(ts.observation['qpos'])
         data_dict['/observations/qvel'].append(ts.observation['qvel'])
         data_dict['/observations/effort'].append(ts.observation['effort'])
@@ -263,7 +194,7 @@ def capture_one_episode(
     if COMPRESS:
         # JPEG compression
         t0 = time.time()
-        encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 50]  # tried as low as 20, seems fine
+        encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
         compressed_len = []
         for cam_name in camera_names:
             image_list = data_dict[f'/observations/images/{cam_name}']
@@ -327,9 +258,14 @@ def capture_one_episode(
 
 
 def signal_handler(sig, frame, leader_bot_left, leader_bot_right):
-    print('You pressed Ctrl+C!')
-    disable_gravity_compensation(leader_bot_left)
-    disable_gravity_compensation(leader_bot_right)
+    print('\nCtrl+C received — disabling gravity compensation and torquing on leader arms...')
+    try:
+        disable_gravity_compensation(leader_bot_left)
+        disable_gravity_compensation(leader_bot_right)
+        torque_on(leader_bot_left)
+        torque_on(leader_bot_right)
+    except Exception as e:
+        print(f'Warning: cleanup failed: {e}')
     exit(1)
 
 
@@ -394,8 +330,10 @@ def print_dt_diagnosis(actual_dt_history):
 
 def debug():
     print('====== Debug mode ======')
-    recorder = Recorder('right', is_debug=True)
-    image_recorder = ImageRecorder(init_node=False, is_debug=True)
+    node = create_interbotix_global_node('aloha')
+    recorder = Recorder('right', is_debug=True, node=node)
+    image_recorder = ImageRecorder(is_debug=True, node=node)
+    robot_startup(node)
     while True:
         time.sleep(1)
         recorder.print_diagnostics()

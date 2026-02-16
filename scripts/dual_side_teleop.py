@@ -6,19 +6,12 @@ from functools import partial
 
 from aloha.constants import (
     DT_DURATION,
-    FOLLOWER_GRIPPER_JOINT_CLOSE,
     LEADER2FOLLOWER_JOINT_FN,
-    LEADER_GRIPPER_CLOSE_THRESH,
-    LEADER_GRIPPER_JOINT_MID,
-    START_ARM_POSE,
+    TELEOP_MOVING_TIME,
 )
 from aloha.robot_utils import (
-    enable_gravity_compensation,
     disable_gravity_compensation,
-    get_arm_gripper_positions,
-    move_arms,
-    move_grippers,
-    torque_off,
+    opening_ceremony,
     torque_on,
 )
 from interbotix_common_modules.common_robot.robot import (
@@ -32,80 +25,18 @@ from interbotix_xs_msgs.msg import JointSingleCommand
 import rclpy
 
 
-def opening_ceremony(
-    leader_bot_left: InterbotixManipulatorXS,
-    leader_bot_right: InterbotixManipulatorXS,
-    follower_bot_left: InterbotixManipulatorXS,
-    follower_bot_right: InterbotixManipulatorXS,
-) -> None:
-    """Move all 4 robots to a pose where it is easy to start demonstration."""
-    # reboot gripper motors, and set operating modes for all motors
-    follower_bot_left.core.robot_reboot_motors('single', 'gripper', True)
-    follower_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
-    follower_bot_left.core.robot_set_operating_modes('single', 'gripper', 'current_based_position')
-    leader_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
-    leader_bot_left.core.robot_set_operating_modes('single', 'gripper', 'position')
-    follower_bot_left.core.robot_set_motor_registers('single', 'gripper', 'current_limit', 300)
-
-    follower_bot_right.core.robot_reboot_motors('single', 'gripper', True)
-    follower_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
-    follower_bot_right.core.robot_set_operating_modes(
-        'single', 'gripper', 'current_based_position'
-    )
-    leader_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
-    leader_bot_right.core.robot_set_operating_modes('single', 'gripper', 'position')
-    follower_bot_right.core.robot_set_motor_registers('single', 'gripper', 'current_limit', 300)
-
-    torque_on(follower_bot_left)
-    torque_on(leader_bot_left)
-    torque_on(follower_bot_right)
-    torque_on(leader_bot_right)
-
-    # move arms to starting position
-    start_arm_qpos = START_ARM_POSE[:6]
-    move_arms(
-        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
-        [start_arm_qpos] * 4,
-        moving_time=4.0,
-    )
-    # move grippers to starting position
-    move_grippers(
-        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
-        [LEADER_GRIPPER_JOINT_MID, FOLLOWER_GRIPPER_JOINT_CLOSE] * 2,
-        moving_time=0.5
-    )
-
-
-def press_to_start(
-    leader_bot_left: InterbotixManipulatorXS,
-    leader_bot_right: InterbotixManipulatorXS,
-    gravity_compensation: bool,
-) -> None:
-    # press gripper to start teleop
-    # disable torque for only gripper joint of leader robot to allow user movement
-    leader_bot_left.core.robot_torque_enable('single', 'gripper', False)
-    leader_bot_right.core.robot_torque_enable('single', 'gripper', False)
-    print('Close the grippers to start')
-    pressed = False
-    while rclpy.ok() and not pressed:
-        pressed = (
-            (get_arm_gripper_positions(leader_bot_left) < LEADER_GRIPPER_CLOSE_THRESH) and
-            (get_arm_gripper_positions(leader_bot_right) < LEADER_GRIPPER_CLOSE_THRESH)
-        )
-        get_interbotix_global_node().get_clock().sleep_for(DT_DURATION)
-    if gravity_compensation:
-        enable_gravity_compensation(leader_bot_left)
-        enable_gravity_compensation(leader_bot_right)
-    else:
-        torque_off(leader_bot_left)
-        torque_off(leader_bot_right)
-    print('Started!')
+# opening_ceremony is now imported from aloha.robot_utils (shared implementation)
 
 
 def signal_handler(sig, frame, leader_bot_left, leader_bot_right):
-    print('You pressed Ctrl+C!')
-    disable_gravity_compensation(leader_bot_left)
-    disable_gravity_compensation(leader_bot_right)
+    print('\nCtrl+C received — disabling gravity compensation and torquing on leader arms...')
+    try:
+        disable_gravity_compensation(leader_bot_left)
+        disable_gravity_compensation(leader_bot_right)
+        torque_on(leader_bot_left)
+        torque_on(leader_bot_right)
+    except Exception as e:
+        print(f'Warning: cleanup failed: {e}')
     exit(1)
 
 
@@ -138,7 +69,14 @@ def main(args: dict) -> None:
         iterative_update_fk=False,
     )
 
-    signal.signal(signal.SIGINT, partial(signal_handler, leader_bot_left=leader_bot_left, leader_bot_right=leader_bot_right))
+    signal.signal(
+        signal.SIGINT,
+        partial(
+            signal_handler,
+            leader_bot_left=leader_bot_left,
+            leader_bot_right=leader_bot_right,
+        ),
+    )
 
     robot_startup(node)
 
@@ -150,9 +88,9 @@ def main(args: dict) -> None:
         leader_bot_right,
         follower_bot_left,
         follower_bot_right,
+        moving_time=TELEOP_MOVING_TIME,
+        gravity_compensation=gravity_compensation,
     )
-
-    press_to_start(leader_bot_left, leader_bot_right, gravity_compensation)
 
     # Teleoperation loop
     gripper_left_command = JointSingleCommand(name='gripper')
