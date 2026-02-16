@@ -1,12 +1,25 @@
 from collections import deque
+import logging
+import threading
 import time
 from typing import Sequence
 
 from aloha.constants import (
     COLOR_IMAGE_TOPIC_NAME,
     DT,
+    FOLLOWER_GRIPPER_JOINT_CLOSE,
+    GRIPPER_CURRENT_LIMIT,
     IS_MOBILE,
+    LEADER_GRIPPER_CLOSE_THRESH,
+    LEADER_GRIPPER_JOINT_MID,
+    LOW_PID_I_GAIN,
+    LOW_PID_P_GAIN,
+    STANDARD_PID_I_GAIN,
+    STANDARD_PID_P_GAIN,
+    START_ARM_POSE,
 )
+
+_logger = logging.getLogger(__name__)
 from cv_bridge import CvBridge
 from interbotix_xs_modules.xs_robot.arm import InterbotixManipulatorXS
 from interbotix_xs_modules.xs_robot.gravity_compensation import (
@@ -27,6 +40,7 @@ class ImageRecorder:
     ):
         self.is_debug = is_debug
         self.bridge = CvBridge()
+        self._lock = threading.Lock()
 
         if is_mobile:
             self.camera_names = ['cam_high', 'cam_left_wrist', 'cam_right_wrist']
@@ -54,18 +68,18 @@ class ImageRecorder:
         time.sleep(0.5)
 
     def image_cb(self, cam_name: str, data: Image):
-        setattr(
-            self,
-            f'{cam_name}_image',
-            self.bridge.imgmsg_to_cv2(data, desired_encoding='passthrough')
-        )
-        setattr(self, f'{cam_name}_secs', data.header.stamp.sec)
-        setattr(self, f'{cam_name}_nsecs', data.header.stamp.nanosec)
+        image = self.bridge.imgmsg_to_cv2(data, desired_encoding='passthrough')
+        secs = data.header.stamp.sec
+        nsecs = data.header.stamp.nanosec
+        with self._lock:
+            setattr(self, f'{cam_name}_image', image)
+            setattr(self, f'{cam_name}_secs', secs)
+            setattr(self, f'{cam_name}_nsecs', nsecs)
         if self.is_debug:
             getattr(
                 self,
                 f'{cam_name}_timestamps'
-            ).append(data.header.stamp.sec + data.header.stamp.sec * 1e-9)
+            ).append(data.header.stamp.sec + data.header.stamp.nanosec * 1e-9)
 
     def image_cb_cam_high(self, data):
         cam_name = 'cam_high'
@@ -85,8 +99,9 @@ class ImageRecorder:
 
     def get_images(self):
         image_dict = {}
-        for cam_name in self.camera_names:
-            image_dict[cam_name] = getattr(self, f'{cam_name}_image')
+        with self._lock:
+            for cam_name in self.camera_names:
+                image_dict[cam_name] = getattr(self, f'{cam_name}_image')
         return image_dict
 
     def print_diagnostics(self):
@@ -107,9 +122,11 @@ class Recorder:
         is_debug: bool = False,
         node: Node = None,
     ):
+        self._lock = threading.Lock()
         self.secs = None
         self.nsecs = None
         self.qpos = None
+        self.qvel = None
         self.effort = None
         self.arm_command = None
         self.gripper_command = None
@@ -140,12 +157,18 @@ class Recorder:
         time.sleep(0.1)
 
     def follower_state_cb(self, data: JointState):
-        self.qpos = data.position
-        self.qvel = data.velocity
-        self.effort = data.effort
-        self.data = data
+        with self._lock:
+            self.qpos = data.position
+            self.qvel = data.velocity
+            self.effort = data.effort
+            self.data = data
         if self.is_debug:
             self.joint_timestamps.append(time.time())
+
+    def get_state(self):
+        """Return a consistent snapshot of (qpos, qvel, effort)."""
+        with self._lock:
+            return self.qpos, self.qvel, self.effort
 
     def follower_arm_commands_cb(self, data: JointGroupCommand):
         self.arm_command = data.cmd
@@ -253,13 +276,13 @@ def setup_leader_bot(bot: InterbotixManipulatorXS):
 
 
 def set_standard_pid_gains(bot: InterbotixManipulatorXS):
-    bot.core.robot_set_motor_registers('group', 'arm', 'Position_P_Gain', 800)
-    bot.core.robot_set_motor_registers('group', 'arm', 'Position_I_Gain', 0)
+    bot.core.robot_set_motor_registers('group', 'arm', 'Position_P_Gain', STANDARD_PID_P_GAIN)
+    bot.core.robot_set_motor_registers('group', 'arm', 'Position_I_Gain', STANDARD_PID_I_GAIN)
 
 
 def set_low_pid_gains(bot: InterbotixManipulatorXS):
-    bot.core.robot_set_motor_registers('group', 'arm', 'Position_P_Gain', 100)
-    bot.core.robot_set_motor_registers('group', 'arm', 'Position_I_Gain', 0)
+    bot.core.robot_set_motor_registers('group', 'arm', 'Position_P_Gain', LOW_PID_P_GAIN)
+    bot.core.robot_set_motor_registers('group', 'arm', 'Position_I_Gain', LOW_PID_I_GAIN)
 
 
 def torque_off(bot: InterbotixManipulatorXS):
@@ -307,3 +330,89 @@ def enable_gravity_compensation(bot: InterbotixManipulatorXS):
 def disable_gravity_compensation(bot: InterbotixManipulatorXS):
     gravity_compensation = InterbotixGravityCompensationInterface(bot.core)
     gravity_compensation.disable()
+
+
+
+def opening_ceremony(
+    leader_bot_left: InterbotixManipulatorXS,
+    leader_bot_right: InterbotixManipulatorXS,
+    follower_bot_left: InterbotixManipulatorXS,
+    follower_bot_right: InterbotixManipulatorXS,
+    moving_time: float = 1.5,
+    gravity_compensation: bool = False,
+) -> None:
+    """Move all 4 robots to a pose where it is easy to start demonstration.
+
+    Shared implementation used by both ``record_episodes.py`` and ``dual_side_teleop.py``.
+
+    :param leader_bot_left: Leader left arm
+    :param leader_bot_right: Leader right arm
+    :param follower_bot_left: Follower left arm
+    :param follower_bot_right: Follower right arm
+    :param moving_time: Duration in seconds for arm movement to start pose
+    :param gravity_compensation: If True, enable gravity comp after gripper press instead of
+        torque-off
+    """
+    import rclpy  # deferred import — only needed at runtime with ROS 2
+
+    # Reboot gripper motors and set operating modes for all motors
+    follower_bot_left.core.robot_reboot_motors('single', 'gripper', True)
+    follower_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
+    follower_bot_left.core.robot_set_operating_modes('single', 'gripper', 'current_based_position')
+    leader_bot_left.core.robot_set_operating_modes('group', 'arm', 'position')
+    leader_bot_left.core.robot_set_operating_modes('single', 'gripper', 'position')
+    follower_bot_left.core.robot_set_motor_registers(
+        'single', 'gripper', 'current_limit', GRIPPER_CURRENT_LIMIT
+    )
+
+    follower_bot_right.core.robot_reboot_motors('single', 'gripper', True)
+    follower_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
+    follower_bot_right.core.robot_set_operating_modes(
+        'single', 'gripper', 'current_based_position'
+    )
+    leader_bot_right.core.robot_set_operating_modes('group', 'arm', 'position')
+    leader_bot_right.core.robot_set_operating_modes('single', 'gripper', 'position')
+    follower_bot_right.core.robot_set_motor_registers(
+        'single', 'gripper', 'current_limit', GRIPPER_CURRENT_LIMIT
+    )
+
+    torque_on(follower_bot_left)
+    torque_on(leader_bot_left)
+    torque_on(follower_bot_right)
+    torque_on(leader_bot_right)
+
+    # Move arms to starting position
+    start_arm_qpos = START_ARM_POSE[:6]
+    move_arms(
+        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
+        [start_arm_qpos] * 4,
+        moving_time=moving_time,
+    )
+    # Move grippers to starting position
+    move_grippers(
+        [leader_bot_left, follower_bot_left, leader_bot_right, follower_bot_right],
+        [LEADER_GRIPPER_JOINT_MID, FOLLOWER_GRIPPER_JOINT_CLOSE] * 2,
+        moving_time=0.5,
+    )
+
+    # Press gripper to start data collection
+    # Disable torque for only gripper joint of leader robot to allow user movement
+    leader_bot_left.core.robot_torque_enable('single', 'gripper', False)
+    leader_bot_right.core.robot_torque_enable('single', 'gripper', False)
+    print('Close the gripper to start')
+    pressed = False
+    while rclpy.ok() and not pressed:
+        gripper_pos_left = get_arm_gripper_positions(leader_bot_left)
+        gripper_pos_right = get_arm_gripper_positions(leader_bot_right)
+        pressed = (
+            (gripper_pos_left < LEADER_GRIPPER_CLOSE_THRESH) and
+            (gripper_pos_right < LEADER_GRIPPER_CLOSE_THRESH)
+        )
+        time.sleep(DT / 10)
+    if gravity_compensation:
+        enable_gravity_compensation(leader_bot_left)
+        enable_gravity_compensation(leader_bot_right)
+    else:
+        torque_off(leader_bot_left)
+        torque_off(leader_bot_right)
+    print('Started!')
