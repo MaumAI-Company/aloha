@@ -2,6 +2,8 @@
 
 import argparse
 import os
+import signal
+import sys
 import time
 
 from aloha.constants import (
@@ -37,13 +39,34 @@ def main(args):
         exit()
 
     with h5py.File(dataset_path, 'r') as root:
+        if '/action' not in root:
+            print(f'Error: HDF5 file missing /action dataset: {dataset_path}')
+            sys.exit(1)
         actions = root['/action'][()]
         if IS_MOBILE:
+            if '/base_action' not in root:
+                print(f'Error: HDF5 file missing /base_action dataset: {dataset_path}')
+                sys.exit(1)
             base_actions = root['/base_action'][()]
 
     node = create_interbotix_global_node('aloha')
 
     env = make_real_env(node, setup_robots=False, setup_base=IS_MOBILE)
+
+    def shutdown_handler(sig, frame):
+        print('\nCtrl+C received — shutting down...')
+        try:
+            move_grippers(
+                [env.follower_bot_left, env.follower_bot_right],
+                [FOLLOWER_GRIPPER_JOINT_OPEN] * 2,
+                moving_time=0.5,
+            )
+        except Exception as e:
+            print(f'Warning: gripper open failed: {e}')
+        robot_shutdown(node)
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, shutdown_handler)
 
     if IS_MOBILE:
         env.base.base.set_motor_torque(True)

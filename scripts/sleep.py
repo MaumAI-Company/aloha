@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import sys
 
 from aloha.robot_utils import (
     sleep_arms,
@@ -26,34 +27,46 @@ def main():
         action='store_true',
         default=False,
     )
+    argparser.add_argument(
+        '-r', '--robot',
+        help='Robot configuration name (e.g. aloha_stationary)',
+        type=str,
+        default='aloha_stationary',
+    )
     args = argparser.parse_args()
 
     node = create_interbotix_global_node('aloha')
 
-    follower_bot_left = InterbotixManipulatorXS(
-        robot_model='vx300s',
-        robot_name='follower_left',
-        node=node,
-        iterative_update_fk=False,
-    )
-    follower_bot_right = InterbotixManipulatorXS(
-        robot_model='vx300s',
-        robot_name='follower_right',
-        node=node,
-        iterative_update_fk=False,
-    )
-    leader_bot_left = InterbotixManipulatorXS(
-        robot_model='wx250s',
-        robot_name='leader_left',
-        node=node,
-        iterative_update_fk=False,
-    )
-    leader_bot_right = InterbotixManipulatorXS(
-        robot_model='wx250s',
-        robot_name='leader_right',
-        node=node,
-        iterative_update_fk=False,
-    )
+    try:
+        follower_bot_left = InterbotixManipulatorXS(
+            robot_model='vx300s',
+            robot_name='follower_left',
+            node=node,
+            iterative_update_fk=False,
+        )
+        follower_bot_right = InterbotixManipulatorXS(
+            robot_model='vx300s',
+            robot_name='follower_right',
+            node=node,
+            iterative_update_fk=False,
+        )
+        leader_bot_left = InterbotixManipulatorXS(
+            robot_model='wx250s',
+            robot_name='leader_left',
+            node=node,
+            iterative_update_fk=False,
+        )
+        leader_bot_right = InterbotixManipulatorXS(
+            robot_model='wx250s',
+            robot_name='leader_right',
+            node=node,
+            iterative_update_fk=False,
+        )
+    except Exception as e:
+        print(f'Error: Failed to connect to robot arms: {e}')
+        print('Ensure all arms are powered on and USB connections are established.')
+        robot_shutdown(node)
+        sys.exit(1)
 
     robot_startup(node)
 
