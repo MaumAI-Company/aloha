@@ -1,5 +1,8 @@
 import collections
+import logging
 import time
+
+_logger = logging.getLogger(__name__)
 
 from aloha.constants import (
     DT,
@@ -138,6 +141,11 @@ class RealEnv:
     def get_qpos(self):
         left_qpos_raw = self.recorder_left.qpos
         right_qpos_raw = self.recorder_right.qpos
+        if left_qpos_raw is None or right_qpos_raw is None:
+            raise RuntimeError(
+                'Recorder qpos is None — joint state callbacks have not fired yet. '
+                'Ensure ROS 2 nodes are running and publishing joint states.'
+            )
         left_arm_qpos = left_qpos_raw[:6]
         right_arm_qpos = right_qpos_raw[:6]
         left_gripper_qpos = [FOLLOWER_GRIPPER_POSITION_NORMALIZE_FN(left_qpos_raw[7])]
@@ -149,6 +157,11 @@ class RealEnv:
     def get_qvel(self):
         left_qvel_raw = self.recorder_left.qvel
         right_qvel_raw = self.recorder_right.qvel
+        if left_qvel_raw is None or right_qvel_raw is None:
+            raise RuntimeError(
+                'Recorder qvel is None — joint state callbacks have not fired yet. '
+                'Ensure ROS 2 nodes are running and publishing joint states.'
+            )
         left_arm_qvel = left_qvel_raw[:6]
         right_arm_qvel = right_qvel_raw[:6]
         left_gripper_qvel = [FOLLOWER_GRIPPER_VELOCITY_NORMALIZE_FN(left_qvel_raw[7])]
@@ -160,6 +173,11 @@ class RealEnv:
     def get_effort(self):
         left_effort_raw = self.recorder_left.effort
         right_effort_raw = self.recorder_right.effort
+        if left_effort_raw is None or right_effort_raw is None:
+            raise RuntimeError(
+                'Recorder effort is None — joint state callbacks have not fired yet. '
+                'Ensure ROS 2 nodes are running and publishing joint states.'
+            )
         left_robot_effort = left_effort_raw[:7]
         right_robot_effort = right_effort_raw[:7]
         return np.concatenate([left_robot_effort, right_robot_effort])
@@ -242,6 +260,12 @@ class RealEnv:
         )
 
     def step(self, action, base_action=None, get_base_vel=False, get_obs=True):
+        action = np.asarray(action, dtype=np.float64)
+        if not np.all(np.isfinite(action)):
+            raise ValueError(
+                f'Action contains NaN or Inf values: {action}. '
+                'Refusing to send unsafe commands to motors.'
+            )
         state_len = int(len(action) / 2)
         left_action = action[:state_len]
         right_action = action[state_len:]
