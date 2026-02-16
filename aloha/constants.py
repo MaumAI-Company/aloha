@@ -1,11 +1,22 @@
 # flake8: noqa
 
+import logging
 import os
+
+_logger = logging.getLogger(__name__)
 
 ### Task parameters
 
 # Set to 'true' for Mobile ALOHA, 'false' for Stationary ALOHA
-IS_MOBILE = os.environ.get('INTERBOTIX_ALOHA_IS_MOBILE', 'true').lower() == 'true'
+_is_mobile_raw = os.environ.get('INTERBOTIX_ALOHA_IS_MOBILE', None)
+if _is_mobile_raw is None:
+    _logger.warning(
+        "INTERBOTIX_ALOHA_IS_MOBILE is not set — defaulting to 'true' (Mobile ALOHA). "
+        "Set INTERBOTIX_ALOHA_IS_MOBILE='false' explicitly for Stationary ALOHA."
+    )
+    IS_MOBILE = True
+else:
+    IS_MOBILE = _is_mobile_raw.lower() == 'true'
 
 # # RealSense cameras image topic (realsense2_camera v4.54)
 # COLOR_IMAGE_TOPIC_NAME = '{}/color/image_rect_raw'
@@ -26,6 +37,21 @@ except ImportError:
     pass
 
 FPS = 50
+
+### Recording / Compression constants
+JPEG_QUALITY = 50
+FREQ_THRESHOLD = 30  # Hz — episodes below this are re-collected
+GRIPPER_CURRENT_LIMIT = 300
+
+### PID gain constants
+STANDARD_PID_P_GAIN = 800
+STANDARD_PID_I_GAIN = 0
+LOW_PID_P_GAIN = 100
+LOW_PID_I_GAIN = 0
+
+### Opening ceremony moving times
+RECORD_MOVING_TIME = 1.5
+TELEOP_MOVING_TIME = 4.0
 JOINT_NAMES = ['waist', 'shoulder', 'elbow', 'forearm_roll', 'wrist_angle', 'wrist_rotate']
 START_ARM_POSE = [
     0.0, -0.96, 1.16, 0.0, -0.3, 0.0, 0.02239, -0.02239,
