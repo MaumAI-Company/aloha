@@ -38,8 +38,10 @@ def load_hdf5(dataset_dir, dataset_name):
         image_dict = {}
         for cam_name in root['/observations/images/'].keys():
             image_dict[cam_name] = root[f'/observations/images/{cam_name}'][()]
-        # if compressed:
-        #     compress_len = root['/compress_len'][()]
+        if compressed:
+            compress_len = root['/compress_len'][()]
+        else:
+            compress_len = None
 
     if compressed:
         for cam_id, cam_name in enumerate(image_dict.keys()):
@@ -47,10 +49,9 @@ def load_hdf5(dataset_dir, dataset_name):
             padded_compressed_image_list = image_dict[cam_name]
             image_list = []
 
-            # [:1000] to save memory
             for frame_id, padded_compressed_image in enumerate(padded_compressed_image_list):
-                # image_len = int(compress_len[cam_id, frame_id])
-                compressed_image = padded_compressed_image
+                image_len = int(compress_len[cam_id, frame_id])
+                compressed_image = padded_compressed_image[:image_len]
                 image = cv2.imdecode(compressed_image, 1)
                 image_list.append(image)
             image_dict[cam_name] = image_list
